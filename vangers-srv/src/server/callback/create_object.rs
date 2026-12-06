@@ -282,4 +282,32 @@ mod tests {
         assert!(game.vanjects.contains_key(&existing_stuff));
         assert!(!game.vanjects.contains_key(&new_device));
     }
+
+    #[test]
+    fn rejects_sensor_create_with_invalid_body_length() {
+        let (mut srv, player) = make_server_with_player();
+        let sensor_id = make_id(1, 1, NID::SENSOR, 5);
+
+        for invalid_body in [&[][..], &[6u8, 7u8][..]] {
+            let payload: Vec<u8> = std::iter::empty()
+                .chain(&sensor_id.to_le_bytes())
+                .chain(&6i32.to_le_bytes())
+                .chain(&10i16.to_le_bytes())
+                .chain(&20i16.to_le_bytes())
+                .chain(&15i16.to_le_bytes())
+                .chain(invalid_body)
+                .copied()
+                .collect();
+            let packet = Packet::new(Action::CREATE_OBJECT, &payload);
+
+            let err = srv.create_object(&packet, player).unwrap_err();
+            assert!(matches!(
+                err,
+                OnUpdateError::CreateObjectError(CreateObjectError::SliceToVanjectParse(
+                    VanjectError::InvalidSensorBodyLength(len)
+                )) if len == invalid_body.len()
+            ));
+            assert!(!srv.games.get(&1).unwrap().vanjects.contains_key(&sensor_id));
+        }
+    }
 }

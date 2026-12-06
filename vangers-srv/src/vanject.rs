@@ -200,6 +200,7 @@ impl NetTransportSend for Pos<i16> {
 #[derive(Debug, ::thiserror::Error)]
 pub enum VanjectError {
     SliceTooSmall,
+    InvalidSensorBodyLength(usize),
     Update(VanjectUpdateError),
     Create(VanjectCreateError),
 }
@@ -208,6 +209,11 @@ impl fmt::Display for VanjectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SliceTooSmall => write!(f, "Length of the given slice is too small"),
+            Self::InvalidSensorBodyLength(len) => write!(
+                f,
+                "Invalid NID::SENSOR body length: expected 1 byte, got {}",
+                len
+            ),
             Self::Update(e) => write!(f, "Update vanject error: {}", e),
             Self::Create(e) => write!(f, "Create vanject error: {}", e),
         }
@@ -291,6 +297,10 @@ impl Vanject {
             &slice[14..]
         };
 
+        if get_network_id(id) == NID::SENSOR && body.len() != 1 {
+            return Err(VanjectError::InvalidSensorBodyLength(body.len()));
+        }
+
         Ok(Vanject {
             id,
             player_bind_id: 0,
@@ -323,6 +333,10 @@ impl Vanject {
         } else {
             &slice[12..]
         };
+
+        if get_network_id(id) == NID::SENSOR && body.len() != 1 {
+            return Err(VanjectError::InvalidSensorBodyLength(body.len()));
+        }
 
         self.time = time;
         self.pos = pos;

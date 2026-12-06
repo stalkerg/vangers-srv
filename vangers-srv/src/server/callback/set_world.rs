@@ -234,7 +234,8 @@ fn should_include_in_world_snapshot(
     }
 
     match vanject.get_network_id() {
-        NID::STUFF | NID::SENSOR => true,
+        NID::STUFF => true,
+        NID::SENSOR => vanject.body.len() == 1,
         NID::VANGER | NID::SLOT | NID::DEVICE | NID::SHELL => {
             vanject.player_bind_id != joining_player_bind_id
         }
@@ -507,24 +508,22 @@ mod tests {
     }
 
     fn make_vanject(id: i32) -> Vanject {
-        Vanject::create_from_slice(&[
-            (id & 0xff) as u8,
-            ((id >> 8) & 0xff) as u8,
-            ((id >> 16) & 0xff) as u8,
-            ((id >> 24) & 0xff) as u8,
-            6,
-            0,
-            0,
-            0,
-            10,
-            0,
-            20,
-            0,
-            15,
-            0,
-            7,
-            8,
-        ])
+        let body: &[u8] = if crate::vanject::get_network_id(id) == NID::SENSOR {
+            &[7]
+        } else {
+            &[7, 8]
+        };
+        Vanject::create_from_slice(
+            &std::iter::empty()
+                .chain(&id.to_le_bytes())
+                .chain(&6i32.to_le_bytes())
+                .chain(&10i16.to_le_bytes())
+                .chain(&20i16.to_le_bytes())
+                .chain(&15i16.to_le_bytes())
+                .chain(body)
+                .copied()
+                .collect::<Vec<_>>(),
+        )
         .unwrap()
     }
 }
