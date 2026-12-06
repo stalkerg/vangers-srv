@@ -213,12 +213,13 @@ impl OnUpdate_SetWorld for Server {
 }
 
 fn world_snapshot_order(vanject: &Vanject) -> u8 {
-    match vanject.get_type() {
+    match vanject.get_network_id() {
         NID::VANGER => 0,
         NID::SLOT => 1,
         NID::DEVICE => 2,
         NID::SHELL => 3,
         NID::STUFF => 4,
+        NID::SENSOR => 5,
         _ => 255,
     }
 }
@@ -232,8 +233,8 @@ fn should_include_in_world_snapshot(
         return false;
     }
 
-    match vanject.get_type() {
-        NID::STUFF => true,
+    match vanject.get_network_id() {
+        NID::STUFF | NID::SENSOR => true,
         NID::VANGER | NID::SLOT | NID::DEVICE | NID::SHELL => {
             vanject.player_bind_id != joining_player_bind_id
         }
@@ -314,11 +315,172 @@ mod tests {
         let device = make_vanject(make_vanject_id(2, 1, NID::DEVICE, 3));
         let shell = make_vanject(make_vanject_id(2, 1, NID::SHELL, 4));
         let stuff = make_vanject(make_vanject_id(3, 1, NID::STUFF, 5));
+        let sensor = make_vanject(make_vanject_id(1, 1, NID::SENSOR, 6));
 
         assert!(super::world_snapshot_order(&vanger) < super::world_snapshot_order(&slot));
         assert!(super::world_snapshot_order(&slot) < super::world_snapshot_order(&device));
         assert!(super::world_snapshot_order(&device) < super::world_snapshot_order(&shell));
         assert!(super::world_snapshot_order(&shell) < super::world_snapshot_order(&stuff));
+        assert!(super::world_snapshot_order(&stuff) < super::world_snapshot_order(&sensor));
+    }
+
+    #[test]
+    fn snapshot_includes_world_sensors_even_when_owned_by_joining_player() {
+        let same_world_sensor_other_owner = make_vanject_id(2, 1, NID::SENSOR, 1);
+        let same_world_sensor_own_owner = make_vanject_id(1, 1, NID::SENSOR, 2);
+        let other_world_sensor = make_vanject_id(2, 2, NID::SENSOR, 3);
+        let same_world_tnt = make_vanject_id(2, 1, NID::TNT, 4);
+
+        let mut vanject = make_vanject(same_world_sensor_other_owner);
+        vanject.player_bind_id = 2;
+        assert!(super::should_include_in_world_snapshot(&vanject, 1, 1));
+
+        let mut vanject = make_vanject(same_world_sensor_own_owner);
+        vanject.player_bind_id = 1;
+        assert!(super::should_include_in_world_snapshot(&vanject, 1, 1));
+
+        let mut vanject = make_vanject(other_world_sensor);
+        vanject.player_bind_id = 2;
+        assert!(!super::should_include_in_world_snapshot(&vanject, 1, 1));
+
+        let mut vanject = make_vanject(same_world_tnt);
+        vanject.player_bind_id = 2;
+        assert!(!super::should_include_in_world_snapshot(&vanject, 1, 1));
+    }
+
+    #[tokio::test]
+    async fn set_world_replays_world_sensors_so_joiner_can_update_before_host() {
+        use super::super::update_object::OnUpdate_UpdateObject;
+        use crate::client::{Client, Connection, MpscData};
+        use ::tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use ::tokio::net::{TcpListener, TcpStream};
+        use ::tokio::sync::mpsc;
+        use ::tokio::time::{Duration, timeout};
+
+        const HS_IN: &[u8] = b"Vivat Sicher, Rock'n'Roll forever!!!";
+        const HS_OUT: &[u8] = b"Enter, my son, please...";
+        const PROTOCOL_VERSION: u8 = crate::client::PROTOCOL_VERSION;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_connect = ::tokio::spawn(async move { TcpStream::connect(addr).await });
+        let (server_stream, _) = listener.accept().await.unwrap();
+        let mut client_stream = client_connect.await.unwrap().unwrap();
+
+        let (tx_server, mut rx_server) = mpsc::channel::<MpscData>(8);
+        let client = Client::new(server_stream, tx_server);
+        let joiner_client_id = client.id;
+
+        client_stream.write_all(HS_IN).await.unwrap();
+        client_stream
+            .write_all(&[0, PROTOCOL_VERSION])
+            .await
+            .unwrap();
+
+        let mut handshake = vec![0u8; HS_OUT.len() + 2];
+        client_stream.read_exact(&mut handshake).await.unwrap();
+
+        let auth = timeout(Duration::from_secs(1), rx_server.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            auth,
+            MpscData(id, Connection::Authenticated(protocol))
+                if id == joiner_client_id && protocol == PROTOCOL_VERSION
+        ));
+
+        let mut srv = Server::new(Default::default());
+        srv.clients.push(client);
+
+        let mut game = Game::new(1);
+        let host_client_id: ClientID = joiner_client_id + 1;
+        game.attach_player(Player::new(host_client_id));
+        game.attach_player(Player::new(joiner_client_id));
+
+        let world = Rc::new(RefCell::new(World::new(1, 100)));
+        game.worlds.push(Rc::clone(&world));
+        game.place_player(host_client_id, &world.borrow());
+
+        let sensor_id = make_vanject_id(1, 1, NID::SENSOR, 4);
+        let mut sensor = Vanject::create_from_slice(&[
+            (sensor_id & 0xff) as u8,
+            ((sensor_id >> 8) & 0xff) as u8,
+            ((sensor_id >> 16) & 0xff) as u8,
+            ((sensor_id >> 24) & 0xff) as u8,
+            6,
+            0,
+            0,
+            0,
+            10,
+            0,
+            20,
+            0,
+            15,
+            0,
+            7, // EngineModeList::OPEN
+        ])
+        .unwrap();
+        sensor.player_bind_id = 1;
+        game.vanjects.insert(sensor_id, sensor);
+        srv.games.insert(1, game);
+
+        let set_world_packet = Packet::new(Action::SET_WORLD, &[1, 100, 0]);
+        srv.set_world(&set_world_packet, joiner_client_id).unwrap();
+
+        let mut received_sensor_update = None;
+        let mut saw_snapshot_begin = false;
+        let mut saw_snapshot_end = false;
+
+        while !saw_snapshot_end {
+            let mut len_buf = [0u8; 2];
+            timeout(
+                Duration::from_secs(1),
+                client_stream.read_exact(&mut len_buf),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let frame_len = u16::from_le_bytes(len_buf) as usize;
+            let mut frame = vec![0u8; frame_len];
+            timeout(Duration::from_secs(1), client_stream.read_exact(&mut frame))
+                .await
+                .unwrap()
+                .unwrap();
+
+            let action = frame[0];
+            let payload = &frame[1..];
+            if action == Action::WORLD_SNAPSHOT_BEGIN as u8 {
+                saw_snapshot_begin = true;
+            } else if action == Action::WORLD_SNAPSHOT_END as u8 {
+                saw_snapshot_end = true;
+            } else if action == Action::UPDATE_OBJECT as u8 && saw_snapshot_begin {
+                let replayed_id = slice_le_to_i32(&payload[0..4]);
+                if replayed_id == sensor_id {
+                    received_sensor_update = Some(payload.to_vec());
+                }
+            }
+        }
+
+        let replayed = received_sensor_update
+            .expect("joining player must receive NID::SENSOR UPDATE_OBJECT in world snapshot");
+        assert_eq!(replayed[4], 1, "replayed sensor owner bind id");
+        assert_eq!(&replayed[13..], &[7u8], "replayed sensor mode payload");
+
+        // Joiner can now update the sensor using the replayed NetID before any new update from host.
+        let update_payload: Vec<u8> = std::iter::empty()
+            .chain(&sensor_id.to_le_bytes())
+            .chain(&9i32.to_le_bytes())
+            .chain(&10i16.to_le_bytes())
+            .chain(&20i16.to_le_bytes())
+            .chain(&[6u8]) // EngineModeList::WAIT
+            .copied()
+            .collect();
+        let update_packet = Packet::new(Action::UPDATE_OBJECT, &update_payload);
+        srv.update_object(&update_packet, joiner_client_id).unwrap();
+
+        let stored = srv.games.get(&1).unwrap().vanjects.get(&sensor_id).unwrap();
+        assert_eq!(stored.body, vec![6u8]);
     }
 
     #[test]

@@ -46,6 +46,11 @@ pub fn get_vanject_type(id: i32) -> i32 {
     id & (63 << 16)
 }
 
+#[inline(always)]
+pub fn get_network_id(id: i32) -> i32 {
+    id & ((63 << 16) | (1 << 31))
+}
+
 #[allow(dead_code)]
 #[inline(always)]
 pub fn is_non_static(id: i32) -> bool {
@@ -103,7 +108,7 @@ impl DecodedVanjectId {
     }
 
     pub fn type_name(&self) -> &'static str {
-        match get_vanject_type(self.id) {
+        match get_network_id(self.id) {
             NID::GLOBAL => "GLOBAL",
             NID::DEVICE => "DEVICE",
             NID::SLOT => "SLOT",
@@ -353,6 +358,11 @@ impl Vanject {
         get_vanject_type(self.id)
     }
 
+    #[inline(always)]
+    pub fn get_network_id(&self) -> i32 {
+        get_network_id(self.id)
+    }
+
     #[allow(dead_code)]
     #[inline(always)]
     pub fn get_station(&self) -> i32 {
@@ -511,6 +521,12 @@ mod test {
         assert!(is_static_world_vanject(sensor));
         assert!(is_static_world_vanject(tnt));
         assert!(is_static_world_vanject(terrain));
+        assert_eq!(get_network_id(sensor), NID::SENSOR);
+        assert_eq!(get_network_id(tnt), NID::TNT);
+        assert_eq!(get_network_id(terrain), NID::TERRAIN);
+        assert_eq!(DecodedVanjectId::new(sensor).type_name(), "SENSOR");
+        assert_eq!(DecodedVanjectId::new(tnt).type_name(), "TNT");
+        assert_eq!(DecodedVanjectId::new(terrain).type_name(), "TERRAIN");
 
         assert!(is_non_static(slot));
         assert!(is_non_static(shell));
