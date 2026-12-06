@@ -220,6 +220,11 @@ mod tests {
     }
 
     fn make_vanject(id: i32, player_bind_id: u8) -> Vanject {
+        let body: &[u8] = if crate::vanject::get_network_id(id) == NID::SENSOR {
+            &[6]
+        } else {
+            &[1, 2, 3]
+        };
         let mut vanject = Vanject::create_from_slice(
             &std::iter::empty()
                 .chain(&id.to_le_bytes())
@@ -227,7 +232,7 @@ mod tests {
                 .chain(&10i16.to_le_bytes())
                 .chain(&20i16.to_le_bytes())
                 .chain(&15i16.to_le_bytes())
-                .chain(&[1, 2, 3])
+                .chain(body)
                 .copied()
                 .collect::<Vec<_>>(),
         )

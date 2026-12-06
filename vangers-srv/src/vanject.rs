@@ -46,6 +46,11 @@ pub fn get_vanject_type(id: i32) -> i32 {
     id & (63 << 16)
 }
 
+#[inline(always)]
+pub fn get_network_id(id: i32) -> i32 {
+    id & ((63 << 16) | (1 << 31))
+}
+
 #[allow(dead_code)]
 #[inline(always)]
 pub fn is_non_static(id: i32) -> bool {
@@ -103,7 +108,7 @@ impl DecodedVanjectId {
     }
 
     pub fn type_name(&self) -> &'static str {
-        match get_vanject_type(self.id) {
+        match get_network_id(self.id) {
             NID::GLOBAL => "GLOBAL",
             NID::DEVICE => "DEVICE",
             NID::SLOT => "SLOT",
@@ -195,6 +200,7 @@ impl NetTransportSend for Pos<i16> {
 #[derive(Debug, ::thiserror::Error)]
 pub enum VanjectError {
     SliceTooSmall,
+    InvalidSensorBodyLength(usize),
     Update(VanjectUpdateError),
     Create(VanjectCreateError),
 }
@@ -203,6 +209,11 @@ impl fmt::Display for VanjectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SliceTooSmall => write!(f, "Length of the given slice is too small"),
+            Self::InvalidSensorBodyLength(len) => write!(
+                f,
+                "Invalid NID::SENSOR body length: expected 1 byte, got {}",
+                len
+            ),
             Self::Update(e) => write!(f, "Update vanject error: {}", e),
             Self::Create(e) => write!(f, "Create vanject error: {}", e),
         }
@@ -286,6 +297,10 @@ impl Vanject {
             &slice[14..]
         };
 
+        if get_network_id(id) == NID::SENSOR && body.len() != 1 {
+            return Err(VanjectError::InvalidSensorBodyLength(body.len()));
+        }
+
         Ok(Vanject {
             id,
             player_bind_id: 0,
@@ -319,6 +334,10 @@ impl Vanject {
             &slice[12..]
         };
 
+        if get_network_id(id) == NID::SENSOR && body.len() != 1 {
+            return Err(VanjectError::InvalidSensorBodyLength(body.len()));
+        }
+
         self.time = time;
         self.pos = pos;
         self.body = body.to_vec();
@@ -351,6 +370,11 @@ impl Vanject {
     #[inline(always)]
     pub fn get_type(&self) -> i32 {
         get_vanject_type(self.id)
+    }
+
+    #[inline(always)]
+    pub fn get_network_id(&self) -> i32 {
+        get_network_id(self.id)
     }
 
     #[allow(dead_code)]
@@ -511,6 +535,12 @@ mod test {
         assert!(is_static_world_vanject(sensor));
         assert!(is_static_world_vanject(tnt));
         assert!(is_static_world_vanject(terrain));
+        assert_eq!(get_network_id(sensor), NID::SENSOR);
+        assert_eq!(get_network_id(tnt), NID::TNT);
+        assert_eq!(get_network_id(terrain), NID::TERRAIN);
+        assert_eq!(DecodedVanjectId::new(sensor).type_name(), "SENSOR");
+        assert_eq!(DecodedVanjectId::new(tnt).type_name(), "TNT");
+        assert_eq!(DecodedVanjectId::new(terrain).type_name(), "TERRAIN");
 
         assert!(is_non_static(slot));
         assert!(is_non_static(shell));

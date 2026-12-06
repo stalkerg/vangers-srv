@@ -234,6 +234,11 @@ mod tests {
     }
 
     fn make_vanject(id: i32, player_bind_id: u8) -> Vanject {
+        let body: &[u8] = if crate::vanject::get_network_id(id) == NID::SENSOR {
+            &[6]
+        } else {
+            &[1, 2, 3]
+        };
         let mut vanject = Vanject::create_from_slice(
             &std::iter::empty()
                 .chain(&id.to_le_bytes())
@@ -241,7 +246,7 @@ mod tests {
                 .chain(&10i16.to_le_bytes())
                 .chain(&20i16.to_le_bytes())
                 .chain(&15i16.to_le_bytes())
-                .chain(&[1, 2, 3])
+                .chain(body)
                 .copied()
                 .collect::<Vec<_>>(),
         )
@@ -412,6 +417,46 @@ mod tests {
                 assert_eq!(player_world, 1);
             }
             other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_sensor_update_with_invalid_body_length_without_mutating_state() {
+        let mut srv = Server::new(Default::default());
+        let mut game = Game::new(1);
+
+        let owner_client: ClientID = 11;
+        let other_client: ClientID = 12;
+        game.attach_player(Player::new(owner_client));
+        game.attach_player(Player::new(other_client));
+
+        let world = Rc::new(RefCell::new(World::new(1, 100)));
+        game.worlds.push(Rc::clone(&world));
+        game.place_player(owner_client, &world.borrow());
+        game.place_player(other_client, &world.borrow());
+
+        let sensor_id = make_id(1, 1, NID::SENSOR, 1);
+        let mut sensor = make_vanject(sensor_id, 1);
+        sensor.body = vec![7];
+        game.vanjects.insert(sensor_id, sensor);
+        srv.games.insert(1, game);
+
+        for invalid_body in [&[][..], &[6u8, 7u8][..]] {
+            let packet = make_update_packet(sensor_id, 99, 55, 66, invalid_body);
+            let err = srv.update_object(&packet, other_client).unwrap_err();
+            assert!(matches!(
+                err,
+                OnUpdateError::UpdateObjectError(UpdateObjectError::SliceToVanjectParse(
+                    VanjectError::InvalidSensorBodyLength(len)
+                )) if len == invalid_body.len()
+            ));
+
+            let stored = srv.games.get(&1).unwrap().vanjects.get(&sensor_id).unwrap();
+            assert_eq!(stored.body, vec![7]);
+            assert_eq!(stored.time, 6);
+            assert_eq!(stored.pos.x, 10);
+            assert_eq!(stored.pos.y, 20);
+            assert_eq!(stored.player_bind_id, 1);
         }
     }
 }
